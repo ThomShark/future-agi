@@ -150,8 +150,12 @@ export default function WorkspacePanels({
   const rlLive = Boolean(
     rlAccess.data?.sessions.some((session) => session.status === "running"),
   );
+  // Read only while the Runs group is open: its count shows nowhere else.
+  const inRuns = WORKSPACE_TAB_GROUPS.find(
+    (g) => g.id === "runs",
+  ).children.includes(tab);
   const { data: rlRuns } = useTrainingRuns(env?.id, {
-    enabled: showRlTraining,
+    enabled: showRlTraining && inRuns,
   });
   const [rlActions, setRlActions] = useState(null);
   // Versions appears while versioning is on or an upstream benchmark update is available.
@@ -503,7 +507,13 @@ export default function WorkspacePanels({
             <Tab
               key={g.id}
               value={g.id}
-              label={tabLabel(g.label, g.kids, g.badge)}
+              // A group whose views carry their own counts (Runs: Simulations,
+              // Training runs) shows none itself; one view alone keeps it.
+              label={tabLabel(
+                g.label,
+                g.kids,
+                g.kids.length > 1 ? null : g.badge,
+              )}
             />
           ))}
         </CustomTabs>
