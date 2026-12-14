@@ -23,13 +23,6 @@ const RL_UI_9709 = Object.freeze({
 });
 
 export const API_CONTRACT_EXCEPTIONS = Object.freeze({
-  "/simulate/api/rl-access/{environment_id}/": {
-    group: "simulate",
-    status: API_CONTRACT_EXCEPTION_STATUSES.ACTIVE_UNCONTRACTED,
-    reason:
-      "RlAccessView sets swagger_schema = None (simulate/views/rl_front_door.py), so it has no generated contract.",
-    next: "Backend adds a response serializer to RlAccessView; regenerate and switch to apiPath().",
-  },
   "/simulate/api/rl-ui/{environment_id}/support/": RL_UI_RELEASE,
   "/simulate/api/rl-ui/{environment_id}/runs/": RL_UI_RELEASE,
   "/simulate/api/rl-ui/{environment_id}/runs/{run_ref}/": RL_UI_RELEASE,
