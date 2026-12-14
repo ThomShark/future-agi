@@ -14,12 +14,12 @@ const RL_UI_RELEASE = Object.freeze({
   next: "Release merges back into dev; regenerate the contract and switch to apiPath().",
 });
 
-const RL_UI_9709 = Object.freeze({
+const RL_UI_10655 = Object.freeze({
   group: "simulate",
   status: API_CONTRACT_EXCEPTION_STATUSES.ACTIVE_UNCONTRACTED,
   reason:
-    "Real RL UI route with a serializer in PR #9709 (simulate/views/rl_ui.py); not on dev or the release yet.",
-  next: "PR #9709 reaches dev; regenerate the contract and switch to apiPath().",
+    "Real RL UI route with a serializer in PR #10655 (simulate/views/rl_ui.py); not on dev yet.",
+  next: "PR #10655 reaches dev; regenerate the contract and switch to apiPath().",
 });
 
 export const API_CONTRACT_EXCEPTIONS = Object.freeze({
@@ -34,6 +34,6 @@ export const API_CONTRACT_EXCEPTIONS = Object.freeze({
   "/simulate/api/rl-ui/{environment_id}/attempts/{attempt_ref}/log/":
     RL_UI_RELEASE,
   "/simulate/api/rl-ui/{environment_id}/compare/": RL_UI_RELEASE,
-  "/simulate/api/rl-ui/{environment_id}/locks/": RL_UI_9709,
-  "/simulate/api/rl-ui/workspace/runs/": RL_UI_9709,
+  "/simulate/api/rl-ui/{environment_id}/locks/": RL_UI_10655,
+  "/simulate/api/rl-ui/workspace/runs/": RL_UI_10655,
 });
