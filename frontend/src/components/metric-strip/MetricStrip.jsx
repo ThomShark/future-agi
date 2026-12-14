@@ -10,10 +10,78 @@ import { STATUS_ROLES } from "src/utils/runStatus";
 // figures, optional change. Colour goes only on the change or a verdict hint
 // (role), never on the number itself.
 
-const DELTA = { better: "status.success.fg", worse: "status.danger.fg", flat: "text.tertiary" };
+const DELTA = {
+  better: "status.success.fg",
+  worse: "status.danger.fg",
+  flat: "text.tertiary",
+};
+
+const hintColor = (m) =>
+  m.hintRole ? `status.${m.hintRole}.fg` : "text.tertiary";
+
+// One dense cell: label, figure, change and hint on one line, for a strip that sits
+// above a list and shouldn't push it down.
+function DenseCell({ m }) {
+  return (
+    <Tooltip
+      title={m.tooltip || ""}
+      disableHoverListener={!m.tooltip}
+      placement="top-start"
+      arrow
+    >
+      <Box
+        sx={{ display: "flex", alignItems: "baseline", gap: 1, minWidth: 0 }}
+      >
+        <Typography
+          noWrap
+          sx={{ typography: "s1", color: "text.tertiary", flexShrink: 0 }}
+        >
+          {m.label}
+        </Typography>
+        <Typography
+          sx={{
+            typography: "subtitle1",
+            fontWeight: "fontWeightSemiBold",
+            color: "text.primary",
+            fontVariantNumeric: "tabular-nums",
+            flexShrink: 0,
+          }}
+        >
+          {m.value}
+        </Typography>
+        {m.change && (
+          <Typography
+            sx={{
+              typography: "s1",
+              fontWeight: "fontWeightMedium",
+              flexShrink: 0,
+              color: DELTA[m.trend] || "text.tertiary",
+            }}
+          >
+            {m.change}
+          </Typography>
+        )}
+        {m.hint && (
+          <Typography
+            noWrap
+            sx={{ typography: "s1", color: hintColor(m), minWidth: 0 }}
+          >
+            {m.hint}
+          </Typography>
+        )}
+      </Box>
+    </Tooltip>
+  );
+}
+DenseCell.propTypes = { m: PropTypes.object.isRequired };
 
 // With `wrap` the strip goes two to a row on small screens instead of squeezing.
-export default function MetricStrip({ items, wrap = false, sx }) {
+export default function MetricStrip({
+  items,
+  wrap = false,
+  dense = false,
+  sx,
+}) {
   return (
     <Box
       sx={{
@@ -41,8 +109,8 @@ export default function MetricStrip({ items, wrap = false, sx }) {
           {...(m.testId && { "data-testid": m.testId })}
           {...(m.onClick && { component: ButtonBase, onClick: m.onClick })}
           sx={{
-            px: 2,
-            py: 1.5,
+            px: dense ? 1.5 : 2,
+            py: dense ? 1 : 1.5,
             borderLeft: i && !wrap ? "1px solid" : 0,
             borderColor: "divider",
             ...(wrap && { bgcolor: "background.default" }),
@@ -52,42 +120,71 @@ export default function MetricStrip({ items, wrap = false, sx }) {
             ...(m.onClick && { "&:hover": { bgcolor: "action.hover" } }),
           }}
         >
-          <Tooltip title={m.tooltip || ""} disableHoverListener={!m.tooltip} placement="top-start" arrow>
-            <Typography noWrap sx={{ fontSize: 12, lineHeight: "16px", color: "text.tertiary" }}>
-              {m.label}
-            </Typography>
-          </Tooltip>
-          <Box sx={{ display: "flex", alignItems: "baseline", gap: 0.75, mt: 0.5 }}>
-            <Typography
-              noWrap={wrap}
-              sx={{
-                fontSize: 20,
-                lineHeight: "28px",
-                fontWeight: 600,
-                color: "text.primary",
-                fontVariantNumeric: "tabular-nums",
-              }}
-            >
-              {m.value}
-            </Typography>
-            {m.change && (
-              <Typography
-                sx={{ fontSize: 12, fontWeight: 500, color: DELTA[m.trend] || "text.tertiary" }}
+          {dense ? (
+            <DenseCell m={m} />
+          ) : (
+            <>
+              <Tooltip
+                title={m.tooltip || ""}
+                disableHoverListener={!m.tooltip}
+                placement="top-start"
+                arrow
               >
-                {m.change}
-              </Typography>
-            )}
-          </Box>
-          {m.hint && (
-            <Typography
-              noWrap
-              sx={{
-                fontSize: 12,
-                color: m.hintRole ? `status.${m.hintRole}.fg` : "text.tertiary",
-              }}
-            >
-              {m.hint}
-            </Typography>
+                <Typography
+                  noWrap
+                  sx={{
+                    fontSize: 12,
+                    lineHeight: "16px",
+                    color: "text.tertiary",
+                  }}
+                >
+                  {m.label}
+                </Typography>
+              </Tooltip>
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "baseline",
+                  gap: 0.75,
+                  mt: 0.5,
+                }}
+              >
+                <Typography
+                  noWrap={wrap}
+                  sx={{
+                    fontSize: 20,
+                    lineHeight: "28px",
+                    fontWeight: 600,
+                    color: "text.primary",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {m.value}
+                </Typography>
+                {m.change && (
+                  <Typography
+                    sx={{
+                      fontSize: 12,
+                      fontWeight: 500,
+                      color: DELTA[m.trend] || "text.tertiary",
+                    }}
+                  >
+                    {m.change}
+                  </Typography>
+                )}
+              </Box>
+              {m.hint && (
+                <Typography
+                  noWrap
+                  sx={{
+                    fontSize: 12,
+                    color: hintColor(m),
+                  }}
+                >
+                  {m.hint}
+                </Typography>
+              )}
+            </>
           )}
         </Box>
       ))}
@@ -112,5 +209,7 @@ MetricStrip.propTypes = {
     }),
   ).isRequired,
   wrap: PropTypes.bool,
+  // One line per cell (label, figure, change, hint).
+  dense: PropTypes.bool,
   sx: PropTypes.object,
 };

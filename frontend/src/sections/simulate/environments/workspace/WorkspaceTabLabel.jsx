@@ -10,6 +10,7 @@ export default function WorkspaceTabLabel({
   count,
   gaps,
   small = false,
+  live = false,
 }) {
   const hasGaps = gaps && gaps.length > 0;
 
@@ -25,10 +26,27 @@ export default function WorkspaceTabLabel({
       >
         {label}
       </Typography>
+      {live && (
+        <Box
+          role="img"
+          aria-label="Training run live"
+          sx={{
+            width: 6,
+            height: 6,
+            borderRadius: "50%",
+            flexShrink: 0,
+            bgcolor: "status.success.fg",
+          }}
+        />
+      )}
       {count != null && count > 0 && (
         <Typography
           component="span"
-          sx={{ typography: "s3", color: "text.subtitle", fontVariantNumeric: "tabular-nums" }}
+          sx={{
+            typography: "s3",
+            color: "text.subtitle",
+            fontVariantNumeric: "tabular-nums",
+          }}
         >
           {count}
         </Typography>
@@ -56,6 +74,8 @@ WorkspaceTabLabel.propTypes = {
   count: PropTypes.number,
   // The smaller type of a group's second row.
   small: PropTypes.bool,
+  // Something is running here now (a training run): a green dot before the count.
+  live: PropTypes.bool,
   gaps: PropTypes.arrayOf(
     PropTypes.shape({ id: PropTypes.string, title: PropTypes.string }),
   ),

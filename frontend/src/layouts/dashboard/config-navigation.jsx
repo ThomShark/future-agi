@@ -316,6 +316,12 @@ export function useNavData() {
                 },
               ]
             : []),
+          // Same gate as Environment: RL trains on environments.
+          {
+            title: "RL training",
+            path: paths.dashboard.simulate.rlTraining,
+            icon: <Iconify icon="solar:tuning-2-linear" />,
+          },
           ...(restrictSimulateToEnvironments
             ? []
             : [

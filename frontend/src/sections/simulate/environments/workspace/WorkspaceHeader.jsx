@@ -31,6 +31,7 @@ import TrialsPicker from "./scenarios/TrialsPicker";
 import { compositionSummary } from "./composition/composition.helpers";
 import ForkMenu from "./ForkMenu";
 import RunSimulationMenu from "./runFromCode/RunSimulationMenu";
+import RlTrainingButton from "./rl/RlTrainingButton";
 import { WORKSPACE_COPY } from "./workspace.constants";
 import useSimulationAccess from "../hooks/useSimulationAccess";
 import useDeleteRefusal from "../hooks/useDeleteRefusal";
@@ -56,6 +57,7 @@ export default function WorkspaceHeader({
   selectionActive = false,
   scenarioCount: serverScenarioCount,
   trialsInPlan = false,
+  rlTraining = false,
 }) {
   const { setTab } = useWorkspaceTab();
   const navigate = useNavigate();
@@ -225,6 +227,7 @@ export default function WorkspaceHeader({
                 />
               )
             ))}
+          {rlTraining && <RlTrainingButton envId={env.id} />}
           <RunSimulationMenu
             env={env}
             canRun={Boolean(canRun)}
@@ -340,4 +343,6 @@ WorkspaceHeader.propTypes = {
   // Runs open the run plan, whose Trials per scenario sets this, so the header has no picker of its own.
   trialsInPlan: PropTypes.bool,
   scenarioCount: PropTypes.number,
+  // The workspace's RL gate (backed, not a template, versioning on, not voice).
+  rlTraining: PropTypes.bool,
 };
