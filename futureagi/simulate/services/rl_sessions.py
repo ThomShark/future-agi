@@ -37,7 +37,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 import requests
 import structlog
@@ -67,7 +67,11 @@ from simulate.services.harness_usage import (
     require_harness_call_usage,
     usage_limit_error,
 )
-from simulate.services.harness_versioning.locked_versions import locked_version_splits
+from simulate.services.harness_versioning.locked_versions import (
+    lock_drift,
+    locked_version_splits,
+)
+from simulate.services.harness_versioning.versions import default_pair
 from simulate.services.hosted_harness import (
     PLATFORM_FAILURE_DOMAINS,
     HostedHarnessError,
@@ -3653,7 +3657,9 @@ def rl_api_base_url(request: HttpRequest) -> str:
 
     When ``RL_API_HOSTS`` is configured, return ``<scheme>://<first RL host>``
     using the scheme from ``BASE_URL`` (preserving any non-default port from
-    ``request.get_host()``); otherwise fall back to ``/simulate/api/rl/v1``.
+    ``request.get_host()``); otherwise fall back to ``/simulate/api/rl/v1`` on the
+    request's host, with the scheme the caller used (``_rl_fallback_scheme``): behind a
+    TLS-terminating proxy the request itself arrives as plain http.
     """
     rl_hosts = getattr(settings, "RL_API_HOSTS", ()) or ()
     for raw_host in rl_hosts:
@@ -3664,7 +3670,27 @@ def rl_api_base_url(request: HttpRequest) -> str:
         _, req_port = split_domain_port(request.get_host())
         netloc = f"{rl_domain}:{req_port}" if req_port else rl_domain
         return f"{_rl_base_scheme(request)}://{netloc}"
-    return request.build_absolute_uri("/simulate/api/rl/v1")
+    absolute = urlsplit(request.build_absolute_uri("/simulate/api/rl/v1"))
+    return urlunsplit(absolute._replace(scheme=_rl_fallback_scheme(request, absolute)))
+
+
+def _rl_fallback_scheme(request: HttpRequest, absolute: SplitResult) -> str:
+    """The scheme the caller reached us on. A request for ``BASE_URL``'s own host takes
+    ``BASE_URL``'s scheme whatever it arrived as: TLS ends at the load balancer, and the
+    proxy behind it forwards plain http. Any other host takes https only when a proxy
+    says so (``X-Forwarded-Proto: https``), else the request's own scheme, so a LAN
+    address or localhost serving plain http is never handed an https address. The
+    header only shapes the address handed back to the same caller. With the self-hosted
+    default ``BASE_URL`` of ``http://localhost:8000`` behind a TLS proxy the address stays
+    http; set ``BASE_URL`` to the https address to get https."""
+    base_url = getattr(settings, "BASE_URL", "") or ""
+    base_host = (urlsplit(base_url).hostname or "").rstrip(".")
+    if base_host and (absolute.hostname or "").rstrip(".") == base_host:
+        return _rl_base_scheme(request)
+    forwarded = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip()
+    if forwarded.lower() == "https":
+        return "https"
+    return absolute.scheme
 
 
 def trainer_key_of(environment: HostedHarnessJob) -> dict[str, Any] | None:
@@ -3764,6 +3790,9 @@ def rl_access(
         "id": str(lock.id),
         "label": lock.label,
         "locked_at": lock.locked_at.isoformat(),
+        # Whether the environment has a newer scenario or environment version than the
+        # lock froze, and since when.
+        **lock_drift(lock, environment, default_pair(environment)),
         "train_tasks": splits.count("train"),
         "test_tasks": splits.count("test"),
         "servable_train_tasks": len(train_tasks),

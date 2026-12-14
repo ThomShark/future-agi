@@ -120651,7 +120651,7 @@ export const OPENAPI_CONTRACT = Object.freeze({
         results: {
           type: "array",
           items: {
-            $ref: "#/definitions/RlUiLockRef",
+            $ref: "#/definitions/RlUiLockListItem",
           },
         },
       },
@@ -120728,11 +120728,19 @@ export const OPENAPI_CONTRACT = Object.freeze({
       },
     },
     RlUiRunList: {
-      required: ["count", "page", "page_size", "results"],
+      required: ["count", "named_count", "page", "page_size", "results"],
       type: "object",
       properties: {
         count: {
           title: "Count",
+          description:
+            "Every row, the untagged bucket included when there is one.",
+          type: "integer",
+        },
+        named_count: {
+          title: "Named count",
+          description:
+            "The named runs only: ``count`` without the untagged bucket.",
           type: "integer",
         },
         page: {
@@ -174048,7 +174056,7 @@ export const OPENAPI_CONTRACT = Object.freeze({
       },
     },
     RlUiCompareHeadline: {
-      required: ["basis", "baseline", "delta", "verdict"],
+      required: ["basis", "baseline", "delta", "verdict", "training"],
       type: "object",
       properties: {
         basis: {
@@ -174068,8 +174076,13 @@ export const OPENAPI_CONTRACT = Object.freeze({
         },
         verdict: {
           title: "Verdict",
+          description:
+            'The call on ``delta``: "no_held_out" when the basis is training.',
           type: "string",
           minLength: 1,
+        },
+        training: {
+          $ref: "#/definitions/RlUiCompareTraining",
         },
       },
     },
@@ -174119,10 +174132,15 @@ export const OPENAPI_CONTRACT = Object.freeze({
         },
       },
     },
-    RlUiLockRef: {
-      description:
-        "The lock the run's first attempt was played on; null before any attempt.",
-      required: ["id", "label", "locked_at", "unlocked_at"],
+    RlUiLockListItem: {
+      required: [
+        "id",
+        "label",
+        "locked_at",
+        "unlocked_at",
+        "stale",
+        "changed_at",
+      ],
       type: "object",
       properties: {
         id: {
@@ -174146,8 +174164,21 @@ export const OPENAPI_CONTRACT = Object.freeze({
           format: "date-time",
           "x-nullable": true,
         },
+        stale: {
+          title: "Stale",
+          description:
+            "The environment's scenario or environment version is no longer the one this lock froze.",
+          type: "boolean",
+        },
+        changed_at: {
+          title: "Changed at",
+          description:
+            "When the environment's current versions became its default (or last changed their default agent), if after the lock; else null.",
+          type: "string",
+          format: "date-time",
+          "x-nullable": true,
+        },
       },
-      "x-nullable": true,
     },
     RlUiPassRuleRow: {
       required: [
@@ -174248,6 +174279,36 @@ export const OPENAPI_CONTRACT = Object.freeze({
           "x-nullable": true,
         },
       },
+    },
+    RlUiLockRef: {
+      description:
+        "The lock the run's first attempt was played on; null before any attempt.",
+      required: ["id", "label", "locked_at", "unlocked_at"],
+      type: "object",
+      properties: {
+        id: {
+          title: "Id",
+          type: "string",
+          format: "uuid",
+        },
+        label: {
+          title: "Label",
+          type: "string",
+          minLength: 1,
+        },
+        locked_at: {
+          title: "Locked at",
+          type: "string",
+          format: "date-time",
+        },
+        unlocked_at: {
+          title: "Unlocked at",
+          type: "string",
+          format: "date-time",
+          "x-nullable": true,
+        },
+      },
+      "x-nullable": true,
     },
     RlUiRunHeldOutItem: {
       required: [
@@ -208065,6 +208126,28 @@ export const OPENAPI_CONTRACT = Object.freeze({
         },
       },
       "x-nullable": true,
+    },
+    RlUiCompareTraining: {
+      description:
+        "The training change and its own call, whichever basis the headline takes.",
+      required: ["delta", "verdict"],
+      type: "object",
+      properties: {
+        delta: {
+          title: "Delta",
+          description:
+            "Last run's training pass rate minus the first's; null when either has none scored.",
+          type: "number",
+          "x-nullable": true,
+        },
+        verdict: {
+          title: "Verdict",
+          description:
+            "A change of 10 points or more with 3 or more scored on each side is a call.",
+          type: "string",
+          enum: ["improved", "worse", "not enough to tell"],
+        },
+      },
     },
     RlUiCompareHeldOut: {
       required: ["checkpoint", "pass_rate", "ci95"],

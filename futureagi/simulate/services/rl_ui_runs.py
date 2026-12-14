@@ -33,6 +33,8 @@ from simulate.services import (
     rl_sessions,
 )
 from simulate.services.harness_environment import environment_name
+from simulate.services.harness_versioning.locked_versions import lock_drift
+from simulate.services.harness_versioning.versions import default_pair
 from simulate.services.hosted_harness import HostedHarnessError
 from tfc.middleware.workspace_context import get_current_workspace
 
@@ -262,12 +264,16 @@ def target_hosted_jobs_qs(target: UiTarget):
     """Train-split hosted runs for this target, excluding blind test evaluations."""
     if target.environment is None:
         return HostedHarnessJob.no_workspace_objects.none()
+    return _train_hosted_jobs().filter(
+        organization=target.organization,
+        locked_version__environment=target.environment,
+    )
+
+
+def _train_hosted_jobs():
+    """Every train-split hosted run, less blind test evaluations, with what a row reads."""
     return (
         rl_runs._path_b_runs()
-        .filter(
-            organization=target.organization,
-            locked_version__environment=target.environment,
-        )
         .exclude(payload__metadata__has_key="rl_test_eval")
         .prefetch_related(
             "attempts",
@@ -498,6 +504,26 @@ def _build_run_entries(
     lock, the runs that have any, and that lock's held-out evaluations. ``all_locks`` (pages
     that show a run's history) keeps each run's held-out results from every lock the
     environment has had; otherwise only the target's own lock counts, as comparisons need."""
+    return _entries_from(target, _fetch_run_inputs(target, lock, all_locks), lock)
+
+
+@dataclass
+class _RunInputs:
+    """What a target's run rows are built from: its train attempts oldest first, its training
+    runs and held-out evaluations newest first, and each attempt's credits."""
+
+    sessions: list[RlSession]
+    jobs: list[HostedHarnessJob]
+    training_runs: list[RlTrainingRun]
+    evals: list[RlEvaluation]
+    session_credits: dict[uuid.UUID, Decimal | None]
+    execution_credits: dict[uuid.UUID, Decimal | None]
+
+
+def _fetch_run_inputs(
+    target: UiTarget, lock: HarnessLockedVersion | None, all_locks: bool
+) -> _RunInputs:
+    """One target's ``_RunInputs``; see _build_run_entries for ``lock`` and ``all_locks``."""
     sessions_qs = _target_sessions_qs(target).select_related(
         "training_run", "locked_version"
     )
@@ -535,12 +561,122 @@ def _build_run_entries(
         else:
             tr_qs = tr_qs.filter(workspace=target.workspace)
             eval_qs = eval_qs.filter(workspace=target.workspace)
-    training_runs = list(tr_qs.order_by("-created_at"))
-    evals = list(eval_qs.order_by("-created_at"))
+    return _RunInputs(
+        sessions=sessions,
+        jobs=jobs,
+        training_runs=list(tr_qs.order_by("-created_at")),
+        evals=list(eval_qs.order_by("-created_at")),
+        session_credits=rl_credits.session_credits(sessions),
+        execution_credits=rl_credits.hosted_execution_credits(
+            [ex for j in jobs for ex in j.scenario_executions.all()]
+        ),
+    )
 
-    session_credit_map = rl_credits.session_credits(sessions)
-    all_executions = [ex for j in jobs for ex in j.scenario_executions.all()]
+
+def _fetch_workspace_run_inputs(
+    locks_by_environment: dict[uuid.UUID, list[HarnessLockedVersion]],
+) -> dict[uuid.UUID, _RunInputs]:
+    """``_RunInputs`` of every environment in ``locks_by_environment`` (each one's locks,
+    loaded with the environment), as _fetch_run_inputs gives them with ``all_locks``, read
+    with one query per kind for all of them, so the cost does not grow with the count."""
+    environments = {
+        environment_id: locks[0].environment
+        for environment_id, locks in locks_by_environment.items()
+    }
+    # Each read keeps only rows of the environment's own organization, as one target's does:
+    # the query loads no other organization's rows, and each row is matched to its own.
+    org_of = {eid: env.organization_id for eid, env in environments.items()}
+    organizations = set(org_of.values())
+
+    sessions_by_env: dict[uuid.UUID, list[RlSession]] = defaultdict(list)
+    for s in (
+        RlSession.no_workspace_objects.filter(
+            organization__in=organizations,
+            test_evaluation__isnull=True,
+            split=TaskSplit.TRAIN,
+            locked_version__environment_id__in=environments.keys(),
+        )
+        .exclude(task="")
+        .defer("moves", "first_message")
+        .select_related("training_run", "locked_version")
+        .order_by("created_at")
+    ):
+        lock = s.locked_version
+        if lock is not None and s.organization_id == org_of[lock.environment_id]:
+            sessions_by_env[lock.environment_id].append(s)
+
+    jobs_by_env: dict[uuid.UUID, list[HostedHarnessJob]] = defaultdict(list)
+    for j in (
+        _train_hosted_jobs()
+        .filter(
+            organization__in=organizations,
+            locked_version__environment_id__in=environments.keys(),
+        )
+        .select_related("locked_version")
+        .order_by("created_at")
+    ):
+        environment_id = j.locked_version.environment_id
+        if j.organization_id == org_of[environment_id]:
+            jobs_by_env[environment_id].append(j)
+
+    env_of_run_key = {f"env:{eid}": eid for eid in environments}
+    training_runs_by_env: dict[uuid.UUID, list[RlTrainingRun]] = defaultdict(list)
+    for tr in RlTrainingRun.no_workspace_objects.filter(
+        organization__in=organizations, target_key__in=env_of_run_key.keys()
+    ).order_by("-created_at"):
+        environment_id = env_of_run_key[tr.target_key]
+        if tr.organization_id == org_of[environment_id]:
+            training_runs_by_env[environment_id].append(tr)
+
+    # Held-out results are stored per lock: every lock the environment has had counts.
+    env_of_eval_key = {
+        **env_of_run_key,
+        **{
+            f"lock:{lock.id}": eid
+            for eid, locks in locks_by_environment.items()
+            for lock in locks
+        },
+    }
+    evals_by_env: dict[uuid.UUID, list[RlEvaluation]] = defaultdict(list)
+    for ev in RlEvaluation.no_workspace_objects.filter(
+        organization__in=organizations, target_key__in=env_of_eval_key.keys()
+    ).order_by("-created_at"):
+        environment_id = env_of_eval_key[ev.target_key]
+        if ev.organization_id == org_of[environment_id]:
+            evals_by_env[environment_id].append(ev)
+
+    all_sessions = [s for group in sessions_by_env.values() for s in group]
+    all_executions = [
+        ex
+        for group in jobs_by_env.values()
+        for j in group
+        for ex in j.scenario_executions.all()
+    ]
+    session_credit_map = rl_credits.session_credits(all_sessions)
     exec_credit_map = rl_credits.hosted_execution_credits(all_executions)
+    return {
+        eid: _RunInputs(
+            sessions=sessions_by_env[eid],
+            jobs=jobs_by_env[eid],
+            training_runs=training_runs_by_env[eid],
+            evals=evals_by_env[eid],
+            session_credits=session_credit_map,
+            execution_credits=exec_credit_map,
+        )
+        for eid in environments
+    }
+
+
+def _entries_from(
+    target: UiTarget, inputs: _RunInputs, lock: HarnessLockedVersion | None
+) -> list[dict[str, Any]]:
+    """The target's run rows, newest first, from what _fetch_run_inputs read."""
+    sessions = inputs.sessions
+    jobs = inputs.jobs
+    training_runs = inputs.training_runs
+    evals = inputs.evals
+    session_credit_map = inputs.session_credits
+    exec_credit_map = inputs.execution_credits
     sessions_by_tr: dict[uuid.UUID, list[RlSession]] = defaultdict(list)
     untagged_sessions: list[RlSession] = []
     for s in sessions:
@@ -696,7 +832,6 @@ def _build_run_entries(
             r["pass_rate"] for r in trend_source[-10:] if r["pass_rate"] is not None
         ]
 
-        held_out_latest = _eval_summary(entry["evals"][0]) if entry["evals"] else None
         entry["attempts"] = attempts
         entry["scored"] = scored
         entry["passed"] = passed
@@ -705,12 +840,13 @@ def _build_run_entries(
         entry["rounds"] = len(round_rows)
         entry["trend"] = trend
         entry["by_round"] = by_round
-        entry["held_out_latest"] = held_out_latest
 
     return entries
 
 
 def _run_row(e: dict[str, Any]) -> dict[str, Any]:
+    """A shown run's row. Its latest held-out result is summarised here, not in _entries_from,
+    because the summary reads the evaluation's trials: only a page's rows pay for it."""
     return {
         "run_ref": e["run_ref"],
         "kind": e["kind"],
@@ -728,7 +864,7 @@ def _run_row(e: dict[str, Any]) -> dict[str, Any]:
         "trend": e["trend"],
         "credits": e["credits"],
         "credits_partial": e["credits_partial"],
-        "held_out": e["held_out_latest"],
+        "held_out": _eval_summary(e["evals"][0]) if e["evals"] else None,
         "started_at": e["started_at"].isoformat(),
         "ended_at": e["ended_at"].isoformat() if e["ended_at"] else None,
     }
@@ -750,9 +886,13 @@ def list_runs(
             ).first()
         if lock is None:
             raise _refuse("lock_not_found", "No such lock on this environment.", 404)
-    paged = paginate_items(
-        _build_run_entries(target, lock=lock, all_locks=lock is None), page, page_size
-    )
+    entries = _build_run_entries(target, lock=lock, all_locks=lock is None)
+    # The untagged bucket heads page 1 whatever its oldest attempt's date, so it never
+    # sinks to a later page; the named runs keep their newest-first order after it. The
+    # sort is stable, so only the bucket moves.
+    entries.sort(key=lambda e: e["kind"] != "untagged")
+    paged = paginate_items(entries, page, page_size)
+    paged["named_count"] = sum(1 for e in entries if e["kind"] != "untagged")
     paged["results"] = [_run_row(e) for e in paged["results"]]
     return paged
 
@@ -766,7 +906,13 @@ def list_locks(request, environment_id: uuid.UUID) -> dict[str, Any]:
     locks = HarnessLockedVersion.no_workspace_objects.filter(
         environment=environment
     ).order_by("-locked_at")
-    return {"results": [lock_ref(lock) for lock in locks]}
+    current = default_pair(environment)
+    return {
+        "results": [
+            {**(lock_ref(lock) or {}), **lock_drift(lock, environment, current)}
+            for lock in locks
+        ]
+    }
 
 
 def list_workspace_runs(
@@ -776,9 +922,12 @@ def list_workspace_runs(
     environment with no run yet is one row with ``run`` null, dated by its latest lock, or by
     its creation when it was never locked (``active_lock`` null too).
 
-    Cost: every page reads each ever-locked environment's runs (about eight queries per
-    environment), then sorts and pages in memory; a never-locked one costs no query of its
-    own, since a run needs a lock. Batching across environments is tracked in TH-15322."""
+    Cost: a fixed number of queries however many environments the workspace has, plus the
+    held-out summary of each shown run that has one (two queries for a finished policy-only
+    result: its trials and its exposure count). The runs of every ever-locked environment are
+    read together, one query per kind, then grouped, sorted and paged in memory; a
+    never-locked one has no run, since a run needs a lock. Only the page's runs become rows,
+    so only they summarise a held-out result."""
     locks_by_environment: dict[uuid.UUID, list[HarnessLockedVersion]] = defaultdict(
         list
     )
@@ -795,7 +944,9 @@ def list_workspace_runs(
     ):
         locks_by_environment[lock.environment_id].append(lock)
 
-    dated_rows: list[tuple[datetime, dict[str, Any]]] = []
+    inputs = _fetch_workspace_run_inputs(locks_by_environment)
+    # (date, environment fields, run entry or None), turned into rows once paged.
+    dated_rows: list[tuple[datetime, dict[str, Any], dict[str, Any] | None]] = []
     for locks in locks_by_environment.values():
         environment = locks[0].environment
         active = next((lock for lock in locks if lock.unlocked_at is None), None)
@@ -807,11 +958,11 @@ def list_workspace_runs(
             "active_lock": lock_ref(active),
         }
         # The same rows as the environment's own runs list.
-        entries = _build_run_entries(target, all_locks=True)
+        entries = _entries_from(target, inputs[environment.id], None)
         for e in entries:
-            dated_rows.append((e["started_at"], {**shown, "run": _run_row(e)}))
+            dated_rows.append((e["started_at"], shown, e))
         if not entries:
-            dated_rows.append((locks[0].locked_at, {**shown, "run": None}))
+            dated_rows.append((locks[0].locked_at, shown, None))
 
     # Never-locked rows follow the Environments list, so benchmark jobs and finished
     # adaptations stay hidden here too.
@@ -827,13 +978,20 @@ def list_workspace_runs(
                     "environment_id": str(environment.id),
                     "environment_name": environment_name(environment),
                     "active_lock": None,
-                    "run": None,
                 },
+                None,
             )
         )
 
     dated_rows.sort(key=lambda dated: dated[0], reverse=True)
-    return paginate_items([row for _, row in dated_rows], page, page_size)
+    paged = paginate_items(
+        [(shown, entry) for _, shown, entry in dated_rows], page, page_size
+    )
+    paged["results"] = [
+        {**shown, "run": _run_row(entry) if entry is not None else None}
+        for shown, entry in paged["results"]
+    ]
+    return paged
 
 
 def _find_entry(entries: list[dict[str, Any]], run_ref: str) -> dict[str, Any]:
@@ -1076,6 +1234,23 @@ def _scenario_title_map(target: UiTarget) -> dict[str, str]:
     }
 
 
+_MIN_SCORED_TO_CALL = 3
+_MIN_DELTA_TO_CALL = 0.10
+
+
+def _verdict(delta: float | None, baseline_scored: int, target_scored: int) -> str:
+    """One check for every compared score: a change of 10 points or more, with at least
+    three scored on each side, is a call; anything less is not enough to tell."""
+    if (
+        delta is not None
+        and baseline_scored >= _MIN_SCORED_TO_CALL
+        and target_scored >= _MIN_SCORED_TO_CALL
+        and abs(delta) >= _MIN_DELTA_TO_CALL
+    ):
+        return "improved" if delta > 0 else "worse"
+    return "not enough to tell"
+
+
 def compare_runs(
     request,
     target: UiTarget,
@@ -1118,6 +1293,7 @@ def compare_runs(
                     "training_pass_rate": round(passed / scored, 4)
                     if scored > 0
                     else None,
+                    "training_scored": scored,
                     "points": pts,
                 }
             )
@@ -1144,12 +1320,30 @@ def compare_runs(
                     "held_out": held_out,
                     "held_out_graded": held_out_graded,
                     "training_pass_rate": e["training_pass_rate"],
+                    "training_scored": e["scored"],
                     "points": e["points"],
                 }
             )
 
     baseline = compared[0]
     target_item = compared[-1]
+    base_tr = baseline["training_pass_rate"]
+    tgt_tr = target_item["training_pass_rate"]
+    training_delta = (
+        round(tgt_tr - base_tr, 4)
+        if base_tr is not None and tgt_tr is not None
+        else None
+    )
+    # The training row's own delta and call, the same check as held-out, whichever basis
+    # the headline takes.
+    training = {
+        "delta": training_delta,
+        "verdict": _verdict(
+            training_delta,
+            baseline["training_scored"],
+            target_item["training_scored"],
+        ),
+    }
     base_ho = baseline["held_out"]
     tgt_ho = target_item["held_out"]
     if (
@@ -1161,29 +1355,24 @@ def compare_runs(
         and tgt_ho["ci95"] is not None
     ):
         delta = round(tgt_ho["pass_rate"] - base_ho["pass_rate"], 4)
-        enough_scored = (
-            baseline["held_out_graded"] >= 3 and target_item["held_out_graded"] >= 3
-        )
-        if enough_scored and abs(delta) >= 0.10:
-            verdict = "improved" if delta > 0 else "worse"
-        else:
-            verdict = "not enough to tell"
         headline = {
             "basis": "held_out",
             "baseline": baseline["run_ref"],
             "delta": delta,
-            "verdict": verdict,
+            "verdict": _verdict(
+                delta, baseline["held_out_graded"], target_item["held_out_graded"]
+            ),
+            "training": training,
         }
     else:
-        base_tr = baseline["training_pass_rate"]
-        tgt_tr = target_item["training_pass_rate"]
+        # ``verdict`` stays "no_held_out" here for existing readers; the call on the
+        # training change is ``training.verdict``.
         headline = {
             "basis": "training",
             "baseline": baseline["run_ref"],
-            "delta": round(tgt_tr - base_tr, 4)
-            if base_tr is not None and tgt_tr is not None
-            else None,
+            "delta": training_delta,
             "verdict": "no_held_out",
+            "training": training,
         }
 
     stats_by_item = [_scenario_stats(c["points"]) for c in compared]
@@ -1209,14 +1398,16 @@ def compare_runs(
         b_rate = by_run[0]["pass_rate"]
         t_scored = by_run[-1]["scored"]
         t_rate = by_run[-1]["pass_rate"]
-        if b_scored < 3 or t_scored < 3 or b_rate is None or t_rate is None:
+        if (
+            b_scored < _MIN_SCORED_TO_CALL
+            or t_scored < _MIN_SCORED_TO_CALL
+            or b_rate is None
+            or t_rate is None
+        ):
             counts["too_few"] += 1
-        elif t_rate - b_rate >= 0.10:
-            counts["better"] += 1
-        elif b_rate - t_rate >= 0.10:
-            counts["worse"] += 1
         else:
-            counts["same"] += 1
+            call = _verdict(round(t_rate - b_rate, 4), b_scored, t_scored)
+            counts[{"improved": "better", "worse": "worse"}.get(call, "same")] += 1
         scenarios_out.append(
             {
                 "scenario": scenario,
